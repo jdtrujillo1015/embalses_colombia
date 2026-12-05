@@ -1,5 +1,9 @@
 # Embalse El Peñol-Guatapé — Monitor de Volumen
 
+> **English summary.** Daily forecasting of the usable volume of El Peñol-Guatapé, Colombia's largest hydropower reservoir. An 11-step AWS SageMaker pipeline ingests data from the XM energy-market API, trains four time-series models (Holt-Winters ETS, LSTM, ARMA-GARCH, ARIMA) and publishes 7/15/30-day forecasts to a public dashboard, refreshed daily via EventBridge. Best model: Holt-Winters, **0.57% MAPE** out of sample.
+>
+> **Stack:** Python · statsmodels · pmdarima · arch · TensorFlow/Keras · SageMaker Pipelines · S3 · EventBridge · SNS · CloudFront
+
 Sistema de predicción del volumen útil del embalse El Peñol-Guatapé (Colombia) con despliegue automático en AWS.
 
 **Dashboard en vivo:** [https://d12u2i9a3oakm0.cloudfront.net](https://d12u2i9a3oakm0.cloudfront.net)
