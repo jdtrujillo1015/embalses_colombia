@@ -9,3 +9,4 @@ infra/*.tfplan
 # Python
 __pycache__/
 .venv/
+infra/*.txt
