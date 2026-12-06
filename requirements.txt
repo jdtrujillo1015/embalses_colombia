@@ -9,3 +9,5 @@ statsmodels>=0.14,<0.15
 pmdarima==2.0.4
 arch>=7,<8
 tensorflow-cpu>=2.16,<2.18
+# Keras 3.6+ falla con numpy 1.x ("NoneType copy mode not allowed")
+keras>=3.3,<3.6
