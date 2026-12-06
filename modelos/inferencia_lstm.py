@@ -1,17 +1,17 @@
 """
-inferencia_hw.py
-SageMaker Processing Job — Inferencia Holt-Winters Guatapé
+inferencia_lstm.py
+SageMaker Processing Job — Inferencia LSTM Guatapé
 Imagen: sagemaker-scikit-learn:1.2-1-cpu-py3 (Python 3.9)
 
 Inputs  (ProcessingInput):
-    /opt/ml/processing/input/model/    ← models/hw/latest/
+    /opt/ml/processing/input/model/    ← models/lstm/latest/
 
 Outputs (ProcessingOutput):
-    /opt/ml/processing/output/preds/   → predictions/hw/latest/
-                                         predictions/hw/versions/<fecha>/
+    /opt/ml/processing/output/preds/   → predictions/lstm/latest/
+                                         predictions/lstm/versions/<fecha>/
 
 Estructura de salida en S3:
-    predictions/hw/
+    predictions/lstm/
     ├── latest/
     │   ├── forecast_7d.parquet
     │   ├── forecast_15d.parquet
@@ -21,48 +21,35 @@ Estructura de salida en S3:
             ├── forecast_7d.parquet
             ├── forecast_15d.parquet
             └── forecast_30d.parquet
-
-Columnas de cada parquet:
-    fecha | volumen_predicho_m3 | ic_lower_95 | ic_upper_95
-
-IC 95 %
-───────
-Se usa bootstrap sobre residuos in-sample (n=N_BOOTSTRAP trayectorias).
-En cada trayectoria bootstrap se remuestrea con reemplazo el vector de
-residuos del modelo, se añade al forecast puntual y se calculan los
-percentiles 2.5 y 97.5.  Este enfoque es consistente con el MC-Dropout
-usado en el LSTM y no requiere supuesto de normalidad.
 """
 
-import subprocess, sys
-for pkg in ["pyarrow", "statsmodels", "scikit-learn"]:
-    subprocess.check_call(
-        [sys.executable, "-m", "pip", "install", pkg, "-q"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
 
 import json, pickle, warnings
+import os
+ML_ROOT = os.environ.get("ML_ROOT", "/opt/ml/processing")
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import boto3
 import numpy as np
 import pandas as pd
+import tensorflow as tf
+from tensorflow import keras
 
 warnings.filterwarnings("ignore")
+tf.get_logger().setLevel("ERROR")
 
 # ── Rutas ─────────────────────────────────────────────────────────────────────
-INPUT_DIR  = Path("/opt/ml/processing/input/model")
-OUTPUT_DIR = Path("/opt/ml/processing/output/preds")
+INPUT_DIR  = Path(ML_ROOT + "/input/model")
+OUTPUT_DIR = Path(ML_ROOT + "/output/preds")
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-BUCKET          = "embalses-colombia"
-LATEST_PREFIX   = "predictions/hw/latest"
+BUCKET          = os.environ.get("BUCKET", "embalses-colombia")
+LATEST_PREFIX   = "predictions/lstm/latest"
 fecha_hoy       = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-VERSIONS_PREFIX = f"predictions/hw/versions/{fecha_hoy}"
+VERSIONS_PREFIX = f"predictions/lstm/versions/{fecha_hoy}"
 
-HORIZONTES   = [7, 15, 30]
-N_BOOTSTRAP  = 500        # trayectorias para IC bootstrap
+HORIZONTES = [7, 15, 30]
 
 s3 = boto3.client("s3")
 
@@ -72,44 +59,48 @@ def s3_upload(local_path: Path, s3_key: str):
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# 1. CARGAR MODELO Y METADATA
+# 1. CARGAR MODELO, SCALER Y METADATA
 # ══════════════════════════════════════════════════════════════════════════════
 print("\n[1/4] Cargando modelo y metadata...")
 
-with open(INPUT_DIR / "modelo_hw.pkl", "rb") as f:
-    modelo_hw = pickle.load(f)
+model = keras.models.load_model(str(INPUT_DIR / "modelo_lstm.keras"))
+
+with open(INPUT_DIR / "scaler.pkl", "rb") as f:
+    scaler = pickle.load(f)
 
 metadata = json.loads((INPUT_DIR / "metadata.json").read_text())
 metricas = json.loads((INPUT_DIR / "metricas.json").read_text())
 
-cfg = metadata["modelo"]
+arq      = metadata["arquitectura"]
+VENTANA  = arq["ventana_dias"]
 
-print(f"  Modelo            : Holt-Winters tendencia={cfg['tendencia']}, estacional={cfg['estacional']}")
-print(f"  Período estacional: {cfg['periodo']} días")
-print(f"  α / β / γ         : {cfg['alpha']} / {cfg['beta']} / {cfg['gamma']}")
+print(f"  Modelo            : LSTM {arq['capas_lstm']} units, dropout={arq['dropout']}")
+print(f"  Ventana look-back : {VENTANA} días")
 print(f"  Entrenado el      : {metadata['fecha_entrenamiento']}")
-print(f"  Datos hasta       : {metadata['serie_end']}")
+print(f"  Datos hasta       : {metadata['train_end']}")
 print(f"  MAE test          : {metricas['mae_test']:,.0f} m³")
 print(f"  MAPE test         : {metricas['mape_test']:.2f}%")
-print(f"  AIC               : {metricas['aic']:,.2f}")
 
-fecha_base = pd.to_datetime(metadata["serie_end"]) + timedelta(days=1)
+fecha_base = pd.to_datetime(metadata["train_end"]) + timedelta(days=1)
 print(f"  Predicciones desde: {fecha_base.date()}")
 
+model.summary()
+
 
 # ══════════════════════════════════════════════════════════════════════════════
-# 2. RECUPERAR RESIDUOS DESDE S3 PARA EL BOOTSTRAP
-#    Los residuos se recalculan sobre la serie curated completa usando el
-#    modelo entrenado, de modo que el IC refleje la dispersión real.
+# 2. RECUPERAR LA VENTANA DE CONTEXTO DESDE S3
+#    (últimos VENTANA días de la serie de entrenamiento)
 # ══════════════════════════════════════════════════════════════════════════════
-print("\n[2/4] Recuperando serie curated para calcular residuos bootstrap...")
+print("\n[2/4] Recuperando ventana de contexto desde S3...")
 
+# Los datos curated se leen para obtener el contexto inicial del forecast.
+# Se usa el mismo bucket y prefijo que el job de entrenamiento.
 CURATED_PREFIX = "data/curated/embalse_guatape"
 
-paginator = s3.get_paginator("list_objects_v2")
-pages     = paginator.paginate(Bucket=BUCKET, Prefix=CURATED_PREFIX)
-s3_keys   = [obj["Key"] for page in pages for obj in page.get("Contents", [])
-             if obj["Key"].endswith(".parquet")]
+paginator  = s3.get_paginator("list_objects_v2")
+pages      = paginator.paginate(Bucket=BUCKET, Prefix=CURATED_PREFIX)
+s3_keys    = [obj["Key"] for page in pages for obj in page.get("Contents", [])
+              if obj["Key"].endswith(".parquet")]
 
 if not s3_keys:
     raise FileNotFoundError(
@@ -118,8 +109,8 @@ if not s3_keys:
 
 frames = []
 for key in s3_keys:
-    obj = s3.get_object(Bucket=BUCKET, Key=key)
-    buf = obj["Body"].read()
+    obj  = s3.get_object(Bucket=BUCKET, Key=key)
+    buf  = obj["Body"].read()
     frames.append(pd.read_parquet(__import__("io").BytesIO(buf)))
 
 df_curated = pd.concat(frames, ignore_index=True)
@@ -127,63 +118,66 @@ df_curated["fecha"] = pd.to_datetime(df_curated["fecha"])
 df_curated = df_curated.set_index("fecha").sort_index().asfreq("D")
 serie      = df_curated["volumen_m3"].dropna()
 
-# Residuos = real − ajustado (in-sample del modelo)
-residuos = (serie - modelo_hw.fittedvalues).dropna().values
-
+# Los últimos VENTANA valores escalados sirven como semilla del forecast
+ultimos_vals = scaler.transform(serie.values[-VENTANA:].reshape(-1, 1))
 print(f"  Serie cubierta    : {serie.index.min().date()} → {serie.index.max().date()}")
-print(f"  Residuos          : n={len(residuos)}  std={residuos.std():,.0f} m³")
+print(f"  Ventana extraída  : {serie.index[-VENTANA].date()} → {serie.index[-1].date()}")
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# 3. GENERAR FORECASTS CON IC BOOTSTRAP
+# 3. GENERAR FORECASTS (predicción iterativa paso a paso)
 # ══════════════════════════════════════════════════════════════════════════════
 print("\n[3/4] Generando forecasts...")
 
-def forecast_con_bootstrap(pasos: int, n_bootstrap: int = N_BOOTSTRAP):
+def forecast_iterativo(seed: np.ndarray, pasos: int, n_bootstrap: int = 200):
     """
-    Genera 'pasos' predicciones futuras con IC 95 % por bootstrap.
+    Genera 'pasos' predicciones futuras de forma recursiva (1-step ahead).
 
-    Algoritmo
-    ---------
-    1. Forecast puntual h-step del modelo ajustado.
-    2. Para cada trayectoria bootstrap:
-       - Remuestrear 'pasos' residuos con reemplazo.
-       - Añadirlos al forecast puntual (supuesto: errores aditivos e i.i.d.).
-    3. Percentiles 2.5 y 97.5 sobre las n_bootstrap trayectorias.
+    Para estimar incertidumbre se utiliza Monte Carlo Dropout:
+    se ejecutan 'n_bootstrap' pasadas hacia adelante con dropout activo
+    y se calculan percentiles 2.5 y 97.5 como intervalo de confianza al 95 %.
 
     Parámetros
     ----------
+    seed        : array (VENTANA, 1) escalado — valores iniciales
     pasos       : horizonte en días
-    n_bootstrap : número de trayectorias
+    n_bootstrap : número de muestras MC-Dropout
 
     Retorna
     -------
-    mean_pred : array (pasos,)
-    lower_95  : array (pasos,)
-    upper_95  : array (pasos,)
+    mean_pred   : array (pasos,) — predicción media (sin escalar)
+    lower_95    : array (pasos,) — percentil  2.5 (sin escalar)
+    upper_95    : array (pasos,) — percentil 97.5 (sin escalar)
     """
-    # Forecast puntual (h-step ahead)
-    fc_puntual = modelo_hw.forecast(pasos).values   # shape (pasos,)
+    # ── n_bootstrap trayectorias con dropout activo ──────────────────────────
+    all_preds = []  # shape final: (n_bootstrap, pasos)
 
-    # Bootstrap: remuestreo de residuos
-    rng = np.random.default_rng(seed=42)
-    trayectorias = np.empty((n_bootstrap, pasos))
+    for _ in range(n_bootstrap):
+        ventana  = seed.copy()          # (VENTANA, 1)
+        trayecto = []
+        for _ in range(pasos):
+            X   = ventana[np.newaxis, :, :]          # (1, VENTANA, 1)
+            yp  = model(X, training=True).numpy()[0, 0]  # dropout activo
+            trayecto.append(yp)
+            ventana = np.append(ventana[1:], [[yp]], axis=0)
+        all_preds.append(trayecto)
 
-    for i in range(n_bootstrap):
-        muestra = rng.choice(residuos, size=pasos, replace=True)
-        trayectorias[i] = fc_puntual + muestra
+    all_preds  = np.array(all_preds)                     # (n_bootstrap, pasos)
+    mean_scaled = all_preds.mean(axis=0).reshape(-1, 1)
+    lo_scaled   = np.percentile(all_preds,  2.5, axis=0).reshape(-1, 1)
+    hi_scaled   = np.percentile(all_preds, 97.5, axis=0).reshape(-1, 1)
 
-    lower_95 = np.percentile(trayectorias,  2.5, axis=0)
-    upper_95 = np.percentile(trayectorias, 97.5, axis=0)
-
-    return fc_puntual, lower_95, upper_95
+    mean_pred = scaler.inverse_transform(mean_scaled).flatten()
+    lower_95  = scaler.inverse_transform(lo_scaled).flatten()
+    upper_95  = scaler.inverse_transform(hi_scaled).flatten()
+    return mean_pred, lower_95, upper_95
 
 
 archivos_generados = []
 
 for h in HORIZONTES:
     fechas = pd.date_range(start=fecha_base, periods=h, freq="D")
-    valores, ic_lower, ic_upper = forecast_con_bootstrap(pasos=h)
+    valores, ic_lower, ic_upper = forecast_iterativo(ultimos_vals, pasos=h)
 
     df_pred = pd.DataFrame({
         "fecha"              : fechas.strftime("%Y-%m-%d"),
@@ -201,7 +195,6 @@ for h in HORIZONTES:
     print(f"    Media : {valores.mean():>15,.0f} m³")
     print(f"    Min   : {valores.min():>15,.0f} m³")
     print(f"    Max   : {valores.max():>15,.0f} m³")
-    print(f"    IC 95%: [{ic_lower.mean():>15,.0f} , {ic_upper.mean():>15,.0f}] m³ (media)")
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -217,4 +210,4 @@ print(f"\n  latest/   → s3://{BUCKET}/{LATEST_PREFIX}/")
 print(f"  versions/ → s3://{BUCKET}/{VERSIONS_PREFIX}/")
 for h in HORIZONTES:
     print(f"  forecast_{h}d.parquet → cols: fecha | volumen_predicho_m3 | ic_lower_95 | ic_upper_95")
-print("\n✅ Inferencia Holt-Winters completada.")
+print("\n✅ Inferencia LSTM completada.")

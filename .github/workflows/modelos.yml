@@ -1,0 +1,46 @@
+# Entrena e infiere los cuatro modelos y publica el dashboard, todos los días
+# después de la ingesta (Lambda a las 10:00 a. m. hora Colombia).
+name: Modelos diarios
+
+on:
+  schedule:
+    - cron: "30 15 * * *" # 10:30 a. m. hora Colombia
+  workflow_dispatch:
+    inputs:
+      modelos:
+        description: "Modelos a correr (separados por coma)"
+        default: "arima,garch,hw,lstm"
+
+permissions:
+  id-token: write # OIDC con AWS
+  contents: read
+
+concurrency:
+  group: modelos
+  cancel-in-progress: false
+
+jobs:
+  pipeline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      BUCKET: embalses-colombia
+      DASHBOARD_BUCKET: embalses-colombia-dashboard-025627370678
+      TF_CPP_MIN_LOG_LEVEL: "2"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: Procesar, entrenar, inferir y publicar
+        run: python pipeline.py --modelos "${{ inputs.modelos || 'arima,garch,hw,lstm' }}"

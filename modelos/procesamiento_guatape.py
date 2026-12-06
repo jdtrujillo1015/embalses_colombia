@@ -1,12 +1,10 @@
+import os
 import sys
 import subprocess
 
 print("[inicio] Script de procesamiento arrancó")
 print(f"[python] Versión: {sys.version}")
 
-print("[setup] Instalando dependencias...")
-subprocess.check_call([sys.executable, "-m", "pip", "install", "pyarrow", "s3fs", "--quiet"])
-print("[setup] Dependencias OK")
 
 import boto3
 import pandas as pd
@@ -16,8 +14,8 @@ import s3fs
 import io
 
 # ─── Configuración ────────────────────────────────────────────────────────────
-BUCKET      = "embalses-colombia"
-RAW_PATH    = "embalses-colombia/data/raw/embalse_guatape/volumen_util_m3/"
+BUCKET      = os.environ.get("BUCKET", "embalses-colombia")
+RAW_PATH    = f"{BUCKET}/data/raw/embalse_guatape/volumen_util_m3/"
 CURATED_KEY = "data/curated/embalse_guatape/volumen_curated.parquet"
 
 s3 = boto3.client("s3")
@@ -35,6 +33,9 @@ df = df[["Date", "Value"]].copy()
 df.columns = ["fecha", "volumen_m3"]
 df["fecha"] = pd.to_datetime(df["fecha"])
 df = df.sort_values("fecha").reset_index(drop=True)
+duplicados = int(df["fecha"].duplicated().sum())
+df = df.drop_duplicates("fecha", keep="last").reset_index(drop=True)
+print(f"  Fechas duplicadas eliminadas: {duplicados}")
 print(f"  Shape: {df.shape}")
 print(f"  Nulos: {df.isnull().sum().to_dict()}")
 

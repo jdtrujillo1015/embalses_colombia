@@ -11,14 +11,10 @@ Outputs (ProcessingOutput):
                                          predictions/arima/versions/<fecha>/
 """
 
-import subprocess, sys
-for pkg in ["pmdarima", "pyarrow"]:
-    subprocess.check_call(
-        [sys.executable, "-m", "pip", "install", pkg, "-q"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
 
 import json, pickle, warnings
+import os
+ML_ROOT = os.environ.get("ML_ROOT", "/opt/ml/processing")
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -28,11 +24,11 @@ import pandas as pd
 
 warnings.filterwarnings("ignore")
 
-INPUT_DIR  = Path("/opt/ml/processing/input/model")
-OUTPUT_DIR = Path("/opt/ml/processing/output/preds")
+INPUT_DIR  = Path(ML_ROOT + "/input/model")
+OUTPUT_DIR = Path(ML_ROOT + "/output/preds")
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-BUCKET          = "embalses-colombia"
+BUCKET          = os.environ.get("BUCKET", "embalses-colombia")
 LATEST_PREFIX   = "predictions/arima/latest"
 fecha_hoy       = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 VERSIONS_PREFIX = f"predictions/arima/versions/{fecha_hoy}"

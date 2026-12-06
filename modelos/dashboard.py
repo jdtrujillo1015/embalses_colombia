@@ -1,15 +1,10 @@
 """
 dashboard.py
-SageMaker Processing Job — Genera dashboard HTML con predicciones del embalse Guatapé
-y lo sube a S3 con acceso público.
-
-Imagen: sagemaker-scikit-learn:1.4-2-cpu-py3
-Sin inputs/outputs de Processing — lee y escribe directamente en S3.
+Genera el dashboard HTML con las predicciones del embalse Guatapé y lo sube al
+bucket privado que sirve CloudFront. Lee y escribe directamente en S3.
 """
+import os
 
-import subprocess, sys
-subprocess.check_call([sys.executable, '-m', 'pip', 'install', 'pyarrow', '-q'],
-                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 import boto3
 import json
@@ -18,8 +13,8 @@ from datetime import datetime, timezone
 import pyarrow.parquet as pq
 
 # ── Configuración ─────────────────────────────────────────────────────────────
-BUCKET           = 'embalses-colombia'
-DASHBOARD_BUCKET = 'embalses-colombia-dashboard-025627370678'
+BUCKET           = os.environ.get('BUCKET', 'embalses-colombia')
+DASHBOARD_BUCKET = os.environ.get('DASHBOARD_BUCKET', 'embalses-colombia-dashboard-025627370678')
 DASHBOARD_KEY    = 'index.html'
 
 s3 = boto3.client('s3')
@@ -615,15 +610,9 @@ s3.put_object(
     Key=DASHBOARD_KEY,
     Body=html.encode('utf-8'),
     ContentType='text/html; charset=utf-8',
+    CacheControl='max-age=900',
 )
-try:
-    s3.put_bucket_website(
-        Bucket=DASHBOARD_BUCKET,
-        WebsiteConfiguration={{'IndexDocument': {{'Suffix': 'index.html'}}}},
-    )
-except Exception as e:
-    print('[WARN] put_bucket_website:', e)
 
-url = 'https://d12u2i9a3oakm0.cloudfront.net'
+url = os.environ.get('DASHBOARD_URL', 'https://d12u2i9a3oakm0.cloudfront.net')
 print('[OK] Dashboard disponible en:', url)
 print('[DONE]', datetime.now(timezone.utc).isoformat())

@@ -16,14 +16,10 @@ Flujo:
      para que inferencia sepa desde dónde arrancar el forecast de validación
 """
 
-import subprocess, sys
-for pkg in ["pmdarima", "pyarrow", "arch", "s3fs"]:
-    subprocess.check_call(
-        [sys.executable, "-m", "pip", "install", pkg, "-q"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
 
 import json, pickle, warnings
+import os
+ML_ROOT = os.environ.get("ML_ROOT", "/opt/ml/processing")
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -37,11 +33,11 @@ from sklearn.metrics import mean_absolute_error, mean_squared_error
 
 warnings.filterwarnings("ignore")
 
-INPUT_DIR  = Path("/opt/ml/processing/input/curated/embalse_guatape/")
-OUTPUT_DIR = Path("/opt/ml/processing/output/model")
+INPUT_DIR  = Path(ML_ROOT + "/input/curated/embalse_guatape/")
+OUTPUT_DIR = Path(ML_ROOT + "/output/model")
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-BUCKET          = "embalses-colombia"
+BUCKET          = os.environ.get("BUCKET", "embalses-colombia")
 LATEST_PREFIX   = "models/garch/latest"
 fecha_hoy       = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 VERSIONS_PREFIX = f"models/garch/versions/{fecha_hoy}"

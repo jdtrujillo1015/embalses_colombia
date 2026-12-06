@@ -14,14 +14,10 @@ Outputs (ProcessingOutput):
                                          predictions/garch/versions/<fecha>/
 """
 
-import subprocess, sys
-for pkg in ["pyarrow", "arch", "s3fs"]:
-    subprocess.check_call(
-        [sys.executable, "-m", "pip", "install", pkg, "-q"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
 
 import json, pickle, warnings
+import os
+ML_ROOT = os.environ.get("ML_ROOT", "/opt/ml/processing")
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -32,12 +28,12 @@ import pandas as pd
 warnings.filterwarnings("ignore")
 
 # ── Rutas ─────────────────────────────────────────────────────────────────────
-INPUT_MODEL   = Path("/opt/ml/processing/input/model")
-INPUT_CURATED = Path("/opt/ml/processing/input/curated")   # raíz limpia, sin subcarpetas
-OUTPUT_DIR    = Path("/opt/ml/processing/output/preds")
+INPUT_MODEL   = Path(ML_ROOT + "/input/model")
+INPUT_CURATED = Path(ML_ROOT + "/input/curated")   # raíz limpia, sin subcarpetas
+OUTPUT_DIR    = Path(ML_ROOT + "/output/preds")
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-BUCKET          = "embalses-colombia"
+BUCKET          = os.environ.get("BUCKET", "embalses-colombia")
 S3_CURATED      = f"s3://{BUCKET}/data/curated/embalse_guatape/volumen_curated.parquet"
 LATEST_PREFIX   = "predictions/garch/latest"
 fecha_hoy       = datetime.now(timezone.utc).strftime("%Y-%m-%d")
