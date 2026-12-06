@@ -1,2 +1,6 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+# Finales de linea fijos: el zip de la Lambda debe ser identico en cualquier sistema
+*.py text eol=lf
+*.tf text eol=lf
+*.yml text eol=lf
